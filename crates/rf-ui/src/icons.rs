@@ -154,6 +154,7 @@ icons! {
     Hash => "hash",
     Headphones => "headphones",
     Heart => "heart",
+    Hotspot => "hotspot",
     House => "house",
     Image => "image",
     Images => "images",

@@ -503,7 +503,8 @@ impl<F: KeyFeed> KeyService<F> {
         // a window we get no keys from (an elevated game that had the foreground for a moment, or took it back while Alt was held; the
         // secure desktop). The hook is fine and only its belief is stale: it is started afresh, but that does not count toward giving
         // up, or a few Alt+Tabs out of an elevated game turn Alt+Tab and the Windows key off for five minutes.
-        let counted = !(why == Why::Disagreement && self.canary_ok && self.unanswered_strikes == 0);
+        // Sleep/resume gaps are not evidence of repeated hook failure.
+        let counted = why != Why::Stall && !(why == Why::Disagreement && self.canary_ok && self.unanswered_strikes == 0);
         self.reinstall(why, now, &shared, counted)
     }
 

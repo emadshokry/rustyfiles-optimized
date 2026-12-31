@@ -469,6 +469,27 @@ fn link_of(p: &ConnectionProfile) -> Link {
     }
 }
 
+/// Read or switch Windows Mobile Hotspot on a worker thread, never the UI thread.
+pub fn hotspot(toggle: bool) -> Option<bool> {
+    use windows::Networking::Connectivity::NetworkInformation;
+    use windows::Networking::NetworkOperators::{NetworkOperatorTetheringManager as Manager, TetheringOperationalState as State, TetheringOperationStatus as Status};
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    struct Apartment;
+    impl Drop for Apartment { fn drop(&mut self) { unsafe { RoUninitialize() }; } }
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+    let _apartment = Apartment;
+    let profile = NetworkInformation::GetInternetConnectionProfile().ok()?;
+    let manager = Manager::CreateFromConnectionProfile(&profile).ok()?;
+    let on = match manager.TetheringOperationalState().ok()? {
+        State::On => true, State::Off => false, _ => return None,
+    };
+    if !toggle { return Some(on); }
+    let op = if on { manager.StopTetheringAsync() } else { manager.StartTetheringAsync() };
+    let result = op.ok()?.join().ok()?;
+    if result.Status().ok()? != Status::Success { return None; }
+    Some(!on)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

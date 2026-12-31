@@ -116,6 +116,7 @@ mod tray_tip;
 pub(crate) mod weather_card;
 mod weather_text;
 
+mod swipes;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::App;
 
@@ -156,6 +157,7 @@ pub fn acquire() -> Option<(rf_win::single_instance::InstanceGuard, UnboundedRec
 /// Runs the dock in this (already started) application: opens the islands and keeps them up to date until told to stop.
 pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     host::run(messages, cx);
+    swipes::start(cx);
 }
 
 /// Opens the Start panel, or closes it when it is the open one: what a click on the logo does. The shell host's keyboard layer

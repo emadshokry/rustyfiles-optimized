@@ -671,7 +671,7 @@ pub fn part_name(key: &str, w: Words) -> &'static str {
         // (the two that are names, the same in every language)
         "wifi" => return "Wi-Fi",
         "bluetooth" => return "Bluetooth",
-        "network" => "Ağ",
+        "network" => return "Mobile Hotspot",
         "battery" => "Pil",
         "quick" => "Hızlı düğmeler",
         "inuse" => "Mikrofon ve kamera kullanımı",

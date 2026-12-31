@@ -78,11 +78,11 @@ use rf_win::sysstatus::network::{self, Link};
 use rf_win::sysstatus::power::{self, BatterySnapshot};
 use rf_win::sysstatus::radio::{self, Kind as RadioKind, Power as RadioPower};
 
-/// What a tile's round button turns on and off: a radio (Wi-Fi, Bluetooth), or the PC's wired card (`rf_win::ethernet`).
+/// What a tile's round button turns on and off: a radio (Wi-Fi, Bluetooth), or Mobile Hotspot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Switch {
     Radio(RadioKind),
-    Wired,
+    Hotspot,
 }
 use rf_win::sysstatus::toggles::{self, PowerMode};
 use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
@@ -166,6 +166,7 @@ const BT_WAIT: Duration = Duration::from_secs(8);
 /// What a click on a tile does: opens its detail in the panel, or a page of Windows.
 #[derive(Clone, Copy)]
 enum TileAct {
+    Hotspot,
     Detail(Detail),
     Page(&'static str),
 }
@@ -263,10 +264,9 @@ pub struct CcView {
     /// What the last press on a radio's button asked for, and when (`cc_model::shown_power`).
     wifi_ask: Option<(bool, Instant)>,
     bt_ask: Option<(bool, Instant)>,
-    /// The PC's wired cards (`rf_win::ethernet`, read when the panel opens and after a change), and what a press on the Ethernet
-    /// tile's button asked for while Windows asks the user and `netsh` runs.
-    wired: Vec<rf_win::ethernet::Adapter>,
-    wired_ask: Option<bool>,
+    hotspot: Option<bool>,
+    hotspot_busy: bool,
+    hotspot_epoch: u64,
     /// The network the user chose to connect to, and when: its row says so until Windows has connected (or `JOIN_WAIT` is over).
     joining: Option<(String, Instant)>,
     /// The network whose password is being asked for (a row with a field under its own), the field, and whether what was typed
@@ -374,8 +374,9 @@ impl CcView {
             _unfold: None,
             wifi_ask: None,
             bt_ask: None,
-            wired: Vec::new(),
-            wired_ask: None,
+            hotspot: None,
+            hotspot_busy: false,
+            hotspot_epoch: 0,
             joining: None,
             wifi_asking: None,
             wifi_input: None,
@@ -424,61 +425,33 @@ impl CcView {
         let wifi = self.wifi.as_ref().filter(|_| !hidden("wifi", cx));
         let bt = self.bluetooth.as_ref().filter(|_| !hidden("bluetooth", cx));
         let mut tiles = cc_model::tiles(net.as_ref(), wifi, bt, self.battery.as_ref().filter(|_| !hidden("battery", cx)));
-        // a PC with a wired card always has the network tile: its button turns the card on and off, also while the PC is on Wi-Fi or
-        // the card is off (when it would have no tile of its own)
-        if !self.wired.is_empty() && !hidden("network", cx) && !tiles.contains(&Tile::Network) {
+        if !hidden("network", cx) && !tiles.contains(&Tile::Network) {
             let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
             tiles.insert(at, Tile::Network);
         }
         tiles
     }
 
-    /// The wired card the Ethernet tile stands for: the first one that is on, else the first one.
-    fn wired_card(&self) -> Option<&rf_win::ethernet::Adapter> {
-        self.wired.iter().find(|a| a.enabled).or_else(|| self.wired.first())
-    }
-
-    /// Reads the wired cards off the interface's thread; the panel is laid out again when they changed.
-    fn read_wired(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let cards = cx.background_spawn(async { rf_win::ethernet::adapters() }).await;
-            let _ = this.update(cx, |cc, cx| {
-                if cc.wired != cards {
-                    cc.wired = cards;
-                    cc.refit(cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// The Ethernet tile's button: the card is turned the other way. Windows asks the user first (UAC); the tile shows what was asked
-    /// for until `netsh` is done, then what the card really is.
-    fn press_wired(&mut self, cx: &mut Context<Self>) {
-        if !self.shown || self.closing || self.wired_ask.is_some() {
-            return;
-        }
-        let Some(card) = self.wired_card().cloned() else { return };
-        let want = !card.enabled;
-        self.wired_ask = Some(want);
+    fn hotspot_update(&mut self, toggle: bool, cx: &mut Context<Self>) {
+        if self.hotspot_busy { return; }
+        self.hotspot_busy = toggle;
+        self.hotspot_epoch = self.hotspot_epoch.wrapping_add(1);
+        let epoch = self.hotspot_epoch;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let name = card.name.clone();
-            let outcome = cx.background_spawn(async move { rf_win::ethernet::set_enabled(&name, want) }).await;
-            if outcome == rf_win::ethernet::Outcome::Failed {
-                log::warn!("ethernet: turning {:?} {} failed", card.name, if want { "on" } else { "off" });
-            }
-            let cards = cx.background_spawn(async { rf_win::ethernet::adapters() }).await;
+            let result = cx.background_spawn(async move { rf_win::sysstatus::network::hotspot(toggle) }).await;
             let _ = this.update(cx, |cc, cx| {
-                cc.wired_ask = None;
-                cc.wired = cards;
-                cc.refit(cx);
+                if cc.hotspot_epoch != epoch { return; }
+                cc.hotspot_busy = false;
+                cc.hotspot = result;
                 cx.notify();
+                if toggle && result.is_none() && cc.shown && !cc.closing {
+                    cc.open_settings("ms-settings:network-mobilehotspot", cx);
+                }
             });
-        })
-        .detach();
+        }).detach();
     }
+
 
     /// The sides of the sound card that are there and shown: the speaker (0), the microphone (1).
     fn sound_sides(&self, cx: &App) -> Vec<usize> {
@@ -599,7 +572,7 @@ impl CcView {
         self._unfold = None;
         self.wifi_ask = None;
         self.bt_ask = None;
-        self.read_wired(cx);
+        self.hotspot_update(false, cx);
         self.joining = None;
         self.wifi_asking = None;
         self.wifi_bad = false;
@@ -1474,7 +1447,7 @@ impl CcView {
                     cx.stop_propagation();
                     match kind {
                         Switch::Radio(kind) => this.press_radio(kind, cx),
-                        Switch::Wired => this.press_wired(cx),
+                        Switch::Hotspot => this.hotspot_update(true, cx),
                     }
                 }))
             }
@@ -1516,6 +1489,7 @@ impl CcView {
             .when(matches!(act, TileAct::Detail(_)), |d| d.child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(icon::SM).text_color(secondary)))
             .on_click(cx.listener(move |this, _, _, cx| match act {
                 TileAct::Detail(d) => this.toggle_detail(d, cx),
+                TileAct::Hotspot => this.hotspot_update(true, cx),
                 TileAct::Page(uri) => this.open_settings(uri, cx),
             }))
             .into_any_element()
@@ -1532,18 +1506,14 @@ impl CcView {
                     let w = self.wifi_now().unwrap_or_default();
                     self.tile("cc-wifi", cc_model::wifi_icon(&w), cc_model::wifi_text(&w, net.as_ref(), words), None, look, act, Some(Switch::Radio(RadioKind::WiFi)), cx)
                 }
-                Tile::Network => match self.wired_card() {
-                    // a wired card: the Ethernet tile, whose button turns it on and off
-                    Some(card) => {
-                        let on = self.wired_ask.unwrap_or(card.enabled);
-                        let text = cc_model::wired_text(on, net.as_ref(), words);
-                        self.tile("cc-network", L::EthernetPort, text, None, look, act, Some(Switch::Wired), cx)
-                    }
-                    None => {
-                        let n = net.clone().unwrap_or_default();
-                        self.tile("cc-network", cc_model::network_icon(network::glyph(&n)), cc_model::network_text(&n, words), None, look, act, None, cx)
-                    }
-                },
+                Tile::Network => {
+                    let active = self.hotspot == Some(true);
+                    let subtitle = if self.hotspot_busy { "Switching…" } else {
+                        match self.hotspot { Some(true) => t!("Açık"), Some(false) => t!("Kapalı"), None => "Check settings" }
+                    };
+                    let text = cc_model::TileText { title: "Mobile Hotspot".into(), subtitle: subtitle.into(), active };
+                    self.tile("cc-network", L::Hotspot, text, None, look, TileAct::Hotspot, Some(Switch::Hotspot), cx)
+                }
                 Tile::Bluetooth => {
                     let b = self.bt_now().unwrap_or_default();
                     self.tile("cc-bluetooth", cc_model::bluetooth_icon(&b), cc_model::bluetooth_text(&b, words), None, look, act, Some(Switch::Radio(RadioKind::Bluetooth)), cx)

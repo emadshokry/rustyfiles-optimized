@@ -88,6 +88,9 @@ pub struct KeyLayer {
     given_up: bool,
     held: Held,
     // Mouse Without Borders injects both keys. Keep these separate from physical presses and Start taps.
+    // Only pair a synthetic Tab with the corresponding synthetic left Alt.
+    gesture_alt: bool,
+    gesture_tab: Option<bool>,
     remote_win: [bool; 2],
     /// None while up, otherwise whether we took the first press. Repeats and release follow it.
     remote_keys: [Option<bool>; 5],
@@ -123,6 +126,8 @@ impl KeyLayer {
             seq: 0,
             given_up: false,
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
+            gesture_alt: false,
+            gesture_tab: None,
             remote_win: [false; 2],
             remote_keys: [None; 5],
             combo_down: [false; 23],
@@ -190,6 +195,45 @@ impl KeyLayer {
         const LLKHF_LOWER_IL_INJECTED: u32 = 0x02;
         if let Some(taken) = self.volume_step(k, stale, log_only, k.flags & LLKHF_LOWER_IL_INJECTED != 0) {
             return taken;
+        }
+        // A precision touchpad may send a complete Alt+Tab sequence. Never promote
+        // arbitrary synthetic shortcuts, isolated Tab, AltGr or lower-integrity events.
+        if !k.injected() && matches!(k.vk, VK_LMENU | VK_MENU) {
+            self.gesture_alt = false;
+        }
+        if k.injected() && !k.late && k.flags & LLKHF_LOWER_IL_INJECTED == 0 {
+            match k.vk {
+                VK_LMENU | VK_MENU if k.down => {
+                    if !self.held.lalt {
+                        self.gesture_alt = !stand_down && !log_only && self.shared.alt_on()
+                            && !self.shared.remote_in_front() && !k.mods.ctrl()
+                            && !self.held.ralt && !self.chord.is_open();
+                    }
+                }
+                VK_LMENU | VK_MENU if self.gesture_alt => {
+                    self.gesture_alt = false;
+                    self.gesture_tab = None;
+                    let release = RawKey { flags: k.flags & !0x10, ..*k };
+                    self.chord_step(&release, stand_down, log_only);
+                    self.note(k, false);
+                    self.shared.set_chord_held(self.chord.is_open_held());
+                    return false;
+                }
+                super::machine::VK_TAB if self.gesture_alt && self.held.lalt => {
+                    if k.down && (self.gesture_tab == Some(false) || k.flags & LLKHF_ALTDOWN == 0
+                        || k.mods.ctrl() || self.remote_win.contains(&true) || self.shared.remote_in_front()) {
+                        self.gesture_tab = Some(false);
+                        return false;
+                    }
+                    if !k.down && self.gesture_tab != Some(true) { return false; }
+                    let tab = RawKey { flags: k.flags & !0x10, ..*k };
+                    let taken = self.chord_step(&tab, stand_down, log_only);
+                    self.gesture_tab = k.down.then_some(taken);
+                    self.shared.set_chord_held(self.chord.is_open_held());
+                    return taken && !log_only;
+                }
+                _ => {}
+            }
         }
         if !k.injected() {
             // A physical Win hold cannot confirm a remote hold whose release was lost.
@@ -644,8 +688,8 @@ impl KeyLayer {
         // Windows, until Alt is released. Without this the next Tab of the same hold was ours: by then Windows' own switcher is the
         // window in front, the stand-down is over, and our switcher opened behind Windows' and took the keys from it (reported on
         // Windows 10, 2026-12-18: "on the second press rustyfiles' Alt+Tab appears behind Windows'").
-        // (not for a stale beat: the interface was stuck for a moment, no other switcher opened, and ours comes back with the beat)
-        if stand_down && !self.shared.stale() && input.key == Key::Tab && k.flags & LLKHF_ALTDOWN != 0 && !input.injected {
+        // A missed heartbeat also passes the first Tab to Windows. Keep that owner until Alt goes up.
+        if stand_down && input.key == Key::Tab && k.flags & LLKHF_ALTDOWN != 0 && !input.injected {
             self.given_up = true;
         }
         // A press while the chord is not ours to run: it passes. If a chord was open, it ends here.
@@ -1098,7 +1142,11 @@ mod tests {
         assert!(!r.tab_down());
         r.tab_up();
         r.shared.beat(false);
-        assert!(r.tab_down(), "Alt+Tab is ours again");
+        assert!(!r.tab_down(), "do not open behind Windows during the same Alt hold");
+        r.tab_up();
+        r.alt_up();
+        r.alt_down();
+        assert!(r.tab_down(), "Alt+Tab is ours again on the next hold");
     }
 
     #[test]
@@ -1276,6 +1324,17 @@ mod tests {
         assert!(!r.key(GRAVE, SCAN_GRAVE, true, true), "AltGr + the key above Tab types its character");
         assert!(!r.key(VK_TAB, SCAN_TAB, true, true), "Ctrl+Alt+Tab is Windows' own");
         assert_eq!(r.posted(), vec![]);
+    }
+
+    #[test]
+    fn paired_gesture_opens_and_releases() {
+        let mut r = rig();
+        let flags = ALT_DOWN | LLKHF_INJECTED;
+        assert!(!r.feed.push_raw(VK_LMENU, SCAN_ALT, flags, true));
+        assert!(r.feed.push_raw(VK_TAB, SCAN_TAB, flags, true));
+        assert!(r.feed.push_raw(VK_TAB, SCAN_TAB, flags, false));
+        assert!(!r.feed.push_raw(VK_LMENU, SCAN_ALT, LLKHF_INJECTED, false));
+        assert_eq!(r.posted().len(), 2);
     }
 
     #[test]
