@@ -116,6 +116,8 @@ mod tray_tip;
 pub(crate) mod weather_card;
 mod weather_text;
 
+mod motion;
+mod pad;
 mod swipes;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::App;

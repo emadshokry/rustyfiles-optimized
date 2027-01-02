@@ -1,0 +1,29 @@
+name: Optimized x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [optimized]
+    paths: ['crates/**', '.github/workflows/optimized.yml', 'Cargo.toml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+      - run: rustc --edition 2024 --test crates/rf-app/src/dock/motion.rs -o motion.exe
+      - run: .\motion.exe
+      - run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustyFiles-x64
+          path: |
+            target/release/rustyfiles.exe
+            target/release/rustyfiles-shellguard.exe
+            target/release/rustyfiles-elevated.exe
+            target/release/rustyfiles_dialog.dll
+            target/release/directlook.exe
