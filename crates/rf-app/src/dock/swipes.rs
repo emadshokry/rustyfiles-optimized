@@ -1,5 +1,5 @@
 //! Precision Touchpad motion and discrete keyboard fallback.
-//! IDs 1–4: right, left, up, down. Raw steps add 10. 5 toggles the taskbar, 6 ends contact.
+//! IDs 1-4: right, left, up, down. Raw steps add 10. 5 toggles the taskbar, 6 ends contact.
 //! Open the existing glass switcher directly. Never hold a synthetic Alt key.
 use crate::shell::switcher::{self, OpenRequest};
 use futures::{StreamExt, channel::mpsc};
