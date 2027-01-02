@@ -1,4 +1,5 @@
-//! Windows Precision Touchpad delivers discrete custom shortcuts for three-finger swipes.
+//! Precision Touchpad motion and discrete keyboard fallback.
+//! IDs 1–4: right, left, up, down. Raw steps add 10. 5 toggles the taskbar, 6 ends contact.
 //! Open the existing glass switcher directly. Never hold a synthetic Alt key.
 use crate::shell::switcher::{self, OpenRequest};
 use futures::{StreamExt, channel::mpsc};
@@ -53,7 +54,10 @@ pub(super) fn start(cx: &mut App) {
             let raw = id > 10;
             let id = if raw { id-10 } else { id };
             if id == 5 {
-                cx.update(|cx| crate::settings::update(cx, |s| s.shell_hide_taskbar = !s.shell_hide_taskbar));
+                cx.update(|cx| {
+                    crate::settings::update(cx, |s| s.shell_hide_taskbar = !s.shell_hide_taskbar);
+                    crate::shell::taskbar_hide::on_settings(cx);
+                });
                 continue;
             }
             if id == 6 && !pending { continue; }
@@ -61,43 +65,43 @@ pub(super) fn start(cx: &mut App) {
             let backwards = id == 2;
             cx.update(|cx| {
                 if id != 6 {
-                if id == 4 {
-                    // Invalidate any pending horizontal selection before cancelling.
-                    generation.set(generation.get().wrapping_add(1));
-                    if switcher::is_open(cx) {
-                        switcher::apply_effect(Effect::Cancel, cx);
-                    } else {
-                        crate::shell::keylayer::toggle_show_desktop();
+                    if id == 4 {
+                        // Invalidate any pending horizontal selection before cancelling.
+                        generation.set(generation.get().wrapping_add(1));
+                        if switcher::is_open(cx) {
+                            switcher::apply_effect(Effect::Cancel, cx);
+                        } else {
+                            crate::shell::keylayer::toggle_show_desktop();
+                        }
+                        return;
                     }
-                    return;
-                }
-                if switcher::is_open(cx) {
-                    if id == 3 { generation.set(generation.get().wrapping_add(1)); return; }
-                    if !ours.get() { return; }
-                    switcher::apply_effect(Effect::Step { backwards }, cx);
-                } else {
-                    let owner = ours.clone();
-                    let serial = generation.clone();
-                    let req = OpenRequest {
-                        backwards,
-                        on_closed: Some(Rc::new(move |_, _| {
-                            owner.set(false);
-                            serial.set(serial.get().wrapping_add(1));
-                        })),
-                        ..Default::default()
-                    };
-                    if !switcher::open(req, cx) { return; }
-                    ours.set(true);
-                }
-                if id == 3 {
-                    // Swipe up is sticky like Task View, until a selection or Escape.
-                    generation.set(generation.get().wrapping_add(1));
-                    return;
-                }
-                if raw {
-                    generation.set(generation.get().wrapping_add(1));
-                    return;
-                }
+                    if switcher::is_open(cx) {
+                        if id == 3 { generation.set(generation.get().wrapping_add(1)); return; }
+                        if !ours.get() { return; }
+                        switcher::apply_effect(Effect::Step { backwards }, cx);
+                    } else {
+                        let owner = ours.clone();
+                        let serial = generation.clone();
+                        let req = OpenRequest {
+                            backwards,
+                            on_closed: Some(Rc::new(move |_, _| {
+                                owner.set(false);
+                                serial.set(serial.get().wrapping_add(1));
+                            })),
+                            ..Default::default()
+                        };
+                        if !switcher::open(req, cx) { return; }
+                        ours.set(true);
+                    }
+                    if id == 3 {
+                        // Swipe up is sticky like Task View, until a selection or Escape.
+                        generation.set(generation.get().wrapping_add(1));
+                        return;
+                    }
+                    if raw {
+                        generation.set(generation.get().wrapping_add(1));
+                        return;
+                    }
                 }
                 let ticket = generation.get().wrapping_add(1);
                 generation.set(ticket);
